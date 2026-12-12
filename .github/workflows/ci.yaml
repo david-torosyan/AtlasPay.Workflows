@@ -1,15 +1,40 @@
 name: Finance CI
 
 on:
-  push:
+  workflow_dispatch:
 
 jobs:
-  hello:
-    runs-on: ubuntu-latest
+  job-1:
+    runs-on: ubuntu-24.04
 
     steps:
-      - name: Checkout source code
-        uses: actions/checkout@v6
+      - run: echo "A job consisto of"
+      - run: echo "one or more steps"
+      - run: echo "which run sequentially"
+      - run: echo "withinth the same compute envirement"
+    
+  job-2:
+    runs-on: ubuntu-24.04
 
-      - name: Inspect source code
-        run: ls -la
+    steps:
+      - run: echo "Multiple jobs can run in parrallel"
+    
+  job-3:
+    runs-on: ubuntu-24.04
+
+    needs:
+      - job-1
+      - job-2
+    
+    steps:
+      - run: echo "They can aslo depend on one another..."
+    
+  job-4:
+    runs-on: ubuntu-24.04
+
+    needs:
+      - job-2
+      - job-3
+    
+    steps:
+      - run: echo "... to form a directed asyclic grpah (DAG)"
