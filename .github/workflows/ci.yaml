@@ -1,7 +1,7 @@
 name: Finance CI
 
 on:
-  push:
+  push
 
 jobs:
   job-1:
