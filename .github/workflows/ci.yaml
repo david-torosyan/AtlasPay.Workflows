@@ -1,7 +1,7 @@
 name: Finance CI
 
 on:
-  workflow_dispatch:
+  push:
 
 jobs:
   job-1:
@@ -22,7 +22,7 @@ jobs:
   job-3:
     runs-on: ubuntu-24.04
 
-    needs:
+       :
       - job-1
       - job-2
     
