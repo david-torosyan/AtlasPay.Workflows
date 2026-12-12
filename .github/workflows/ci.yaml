@@ -1,0 +1,15 @@
+name: Finance CI
+
+on:
+  push:
+
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+
+      - name: Inspect source code
+        run: ls -la
