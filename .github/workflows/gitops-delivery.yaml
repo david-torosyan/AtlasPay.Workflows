@@ -1,0 +1,126 @@
+name: Reusable GitOps Delivery
+
+on:
+  workflow_call:
+    inputs:
+      project-name:
+        required: true
+        type: string
+
+      image-updates:
+        description: JSON array of Helm paths and image digests
+        required: true
+        type: string
+
+      gitops-app-client-id:
+        required: true
+        type: string
+
+      repository-owner:
+        required: true
+        type: string
+
+      repository-name:
+        required: true
+        type: string
+
+      file-location:
+        required: true
+        type: string
+
+    secrets:
+      GITOPS_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  delivery:
+    name: Deploy ${{ inputs.project-name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    env:
+      PROJECT_NAME: ${{ inputs.project-name }}
+      IMAGE_UPDATES: ${{ inputs.image-updates }}
+      FILE_LOCATION: ${{ inputs.file-location }}
+
+    steps:
+    - name: Verify published image digests
+      run: |
+        jq -e '
+          type == "array" and
+          length > 0 and
+          all(.[];
+            (.path | type == "string") and
+            (.path | test("^\\.[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)*\\.digest$")) and
+            (.digest | type == "string") and
+            (.digest | test("^sha256:[a-f0-9]{64}$"))
+          )
+        ' <<< "$IMAGE_UPDATES" > /dev/null
+
+    - name: Generate GitOps access token
+      id: gitops-token
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ inputs.gitops-app-client-id }}
+        private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+        owner: ${{ inputs.repository-owner }}
+        repositories: ${{ inputs.repository-name }}
+        permission-contents: write
+
+    - name: Checkout GitOps repository
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      with:
+        repository: ${{ inputs.repository-owner }}/${{ inputs.repository-name }}
+        token: ${{ steps.gitops-token.outputs.token }}
+        path: gitops
+        fetch-depth: 1
+        persist-credentials: false
+
+    - name: Update image digests
+      working-directory: gitops
+      run: |
+        git ls-files --error-unmatch -- "$FILE_LOCATION" > /dev/null
+
+        while IFS= read -r UPDATE; do
+          IMAGE_PATH=$(jq -r '.path' <<< "$UPDATE")
+          IMAGE_DIGEST=$(jq -r '.digest' <<< "$UPDATE")
+
+          export IMAGE_PATH IMAGE_DIGEST
+
+          echo "Updating $IMAGE_PATH to $IMAGE_DIGEST"
+
+          yq -i 'eval(strenv(IMAGE_PATH)) = strenv(IMAGE_DIGEST)' "$FILE_LOCATION"
+        done < <(jq -c '.[]' <<< "$IMAGE_UPDATES")
+
+    - name: Verify GitOps changes
+      working-directory: gitops
+      run: git diff -- "$FILE_LOCATION"
+
+    - name: Commit and push GitOps changes
+      working-directory: gitops
+      env:
+        GITOPS_TOKEN: ${{ steps.gitops-token.outputs.token }}
+      run: |
+        git config user.name "AtlasPay-GitOps[bot]"
+        git config user.email "atlaspay-gitops[bot]@users.noreply.github.com"
+
+        git add -- "$FILE_LOCATION"
+
+        if git diff --cached --quiet; then
+          echo "No deployment changes required"
+          exit 0
+        fi
+
+        git commit -m "Deploy $PROJECT_NAME ${GITHUB_SHA}"
+
+        AUTH=$(printf 'x-access-token:%s' "$GITOPS_TOKEN" | base64 -w0)
+        echo "::add-mask::$AUTH"
+
+        git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push origin HEAD
