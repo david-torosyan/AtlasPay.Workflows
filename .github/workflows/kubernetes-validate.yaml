@@ -1,0 +1,104 @@
+name: Kubernetes Validation
+
+on:
+  workflow_call:
+    inputs:
+      path:
+        required: true
+        type: string
+
+      format:
+        required: true
+        type: string
+
+      release-name:
+        required: false
+        type: string
+        default: atlaspay
+
+      namespace:
+        required: false
+        type: string
+        default: atlaspay
+
+      kubernetes-version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Kubernetes manifests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      MANIFEST_PATH: ${{ inputs.path }}
+      MANIFEST_FORMAT: ${{ inputs.format }}
+      RELEASE_NAME: ${{ inputs.release-name }}
+      NAMESPACE: ${{ inputs.namespace }}
+      KUBERNETES_VERSION: ${{ inputs.kubernetes-version }}
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        persist-credentials: false
+
+    - name: Install Kubeconform
+      run: |
+        go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
+        echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+    - name: Helm lint
+      if: inputs.format == 'helm'
+      run: |
+        helm lint "$MANIFEST_PATH" \
+          --strict \
+          --kube-version "$KUBERNETES_VERSION"
+
+    - name: Generate manifests
+      run: |
+        case "$MANIFEST_FORMAT" in
+          helm)
+            helm template "$RELEASE_NAME" "$MANIFEST_PATH" \
+              --namespace "$NAMESPACE" \
+              --kube-version "$KUBERNETES_VERSION" \
+              --include-crds > "$RUNNER_TEMP/manifests.yaml"
+            ;;
+          kustomize)
+            kubectl kustomize "$MANIFEST_PATH" \
+              > "$RUNNER_TEMP/manifests.yaml"
+            ;;
+          raw)
+            echo "Validating raw manifests"
+            ;;
+          *)
+            echo "Unsupported format: $MANIFEST_FORMAT"
+            exit 1
+            ;;
+        esac
+
+    - name: Validate Kubernetes schemas
+      run: |
+        TARGET="$RUNNER_TEMP/manifests.yaml"
+
+        if [[ "$MANIFEST_FORMAT" == "raw" ]]; then
+          TARGET="$MANIFEST_PATH"
+        else
+          test -s "$TARGET"
+        fi
+
+        kubeconform \
+          -strict \
+          -summary \
+          -kubernetes-version "$KUBERNETES_VERSION" \
+          -schema-location default \
+          -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+          "$TARGET"
