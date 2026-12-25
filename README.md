@@ -1,5 +1,15 @@
 # AtlasPay.Workflows
 
+# Push
+```
+git add .
+git commit -m "Improve deployment verification"
+
+git tag -a v1.0.1 -m "Release v1.0.1"
+
+git push origin main --follow-tags
+``` 
+
 AtlasPay repositories call these reusable GitHub Actions workflows through `workflow_call`.
 The calling job selects a workflow revision with `uses`, passes inputs through `with`, and supplies credentials through `secrets`.
 The caller controls when to build, publish images, and update the GitOps repository.
