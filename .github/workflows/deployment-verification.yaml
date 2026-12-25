@@ -98,7 +98,7 @@ jobs:
             --method GET \
             --paginate \
             --slurp \
-            "repos/$REPOSITORY_OWNER/$REPOSITORY_NAME/commits/$COMMIT_SHA/status" \
+            "repos/$REPOSITORY_OWNER/$REPOSITORY_NAME/commits/$COMMIT_SHA/statuses" \
             -F per_page=100); then
 
             echo "GitHub API request failed. Retrying..."
@@ -107,14 +107,15 @@ jobs:
           fi
 
           STATUS=$(jq -c --arg context "$STATUS_CONTEXT" '
-            [.[] | .statuses[] | select(.context == $context)][0] // {}
+            [.[][] | select(.context == $context)][0] // {}
           ' <<< "$RESPONSE")
 
           STATE=$(jq -r '.state // "missing"' <<< "$STATUS")
           REPORTER=$(jq -r '.creator.login // ""' <<< "$STATUS")
 
           if [[ "$STATE" != "missing" && "$REPORTER" != "$STATUS_REPORTER" ]]; then
-            echo "Deployment status was reported by an unexpected identity"
+            echo "Unexpected status reporter: $REPORTER"
+            echo "Expected status reporter: $STATUS_REPORTER"
             exit 1
           fi
 
