@@ -32,6 +32,15 @@ on:
       GITOPS_APP_PRIVATE_KEY:
         required: true
 
+    outputs:
+      commit-sha:
+        description: GitOps commit SHA to verify
+        value: ${{ jobs.delivery.outputs.commit-sha }}
+
+      changed:
+        description: Whether a new GitOps commit was pushed
+        value: ${{ jobs.delivery.outputs.changed }}
+
 permissions:
   contents: read
 
@@ -45,10 +54,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
+    outputs:
+      commit-sha: ${{ steps.commit-gitops.outputs.commit-sha }}
+      changed: ${{ steps.commit-gitops.outputs.changed }}
+
     env:
       PROJECT_NAME: ${{ inputs.project-name }}
       IMAGE_UPDATES: ${{ inputs.image-updates }}
       FILE_LOCATION: ${{ inputs.file-location }}
+      REPOSITORY_OWNER: ${{ inputs.repository-owner }}
+      REPOSITORY_NAME: ${{ inputs.repository-name }}
 
     steps:
     - name: Verify published image digests
@@ -104,6 +119,7 @@ jobs:
       run: git diff -- "$FILE_LOCATION"
 
     - name: Commit and push GitOps changes
+      id: commit-gitops
       working-directory: gitops
       env:
         GITOPS_TOKEN: ${{ steps.gitops-token.outputs.token }}
@@ -115,6 +131,23 @@ jobs:
 
         if git diff --cached --quiet; then
           echo "No deployment changes required"
+
+          COMMIT_SHA=$(GH_TOKEN="$GITOPS_TOKEN" gh api \
+            --method GET \
+            "repos/$REPOSITORY_OWNER/$REPOSITORY_NAME/commits" \
+            -f sha="$(git rev-parse HEAD)" \
+            -f path="$FILE_LOCATION" \
+            -F per_page=1 \
+            --jq '.[0].sha // empty')
+
+          if [[ ! "$COMMIT_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "Failed to determine the GitOps commit SHA"
+            exit 1
+          fi
+
+          echo "commit-sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+          echo "changed=false" >> "$GITHUB_OUTPUT"
+
           exit 0
         fi
 
@@ -124,3 +157,8 @@ jobs:
         echo "::add-mask::$AUTH"
 
         git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push origin HEAD
+
+        COMMIT_SHA=$(git rev-parse HEAD)
+
+        echo "commit-sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+        echo "changed=true" >> "$GITHUB_OUTPUT"

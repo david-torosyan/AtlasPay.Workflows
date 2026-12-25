@@ -1,0 +1,146 @@
+name: Reusable Deployment Verification
+
+on:
+  workflow_call:
+    inputs:
+      application-name:
+        required: true
+        type: string
+
+      repository-owner:
+        required: true
+        type: string
+
+      repository-name:
+        required: true
+        type: string
+
+      gitops-commit-sha:
+        required: true
+        type: string
+
+      gitops-app-client-id:
+        required: true
+        type: string
+
+      timeout-seconds:
+        required: false
+        type: number
+        default: 600
+
+      status-reporter:
+        required: false
+        type: string
+        default: atlaspay-argocd[bot]
+
+    secrets:
+      GITOPS_APP_PRIVATE_KEY:
+        required: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verification:
+    name: Verify ${{ inputs.application-name }} deployment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    env:
+      APPLICATION_NAME: ${{ inputs.application-name }}
+      REPOSITORY_OWNER: ${{ inputs.repository-owner }}
+      REPOSITORY_NAME: ${{ inputs.repository-name }}
+      COMMIT_SHA: ${{ inputs.gitops-commit-sha }}
+      TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+      STATUS_REPORTER: ${{ inputs.status-reporter }}
+
+    steps:
+    - name: Validate verification inputs
+      run: |
+        if [[ ! "$COMMIT_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+          echo "Invalid GitOps commit SHA"
+          exit 1
+        fi
+
+        if [[ ! "$TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,2}$ ]] ||
+           (( TIMEOUT_SECONDS < 30 || TIMEOUT_SECONDS > 840 )); then
+          echo "Timeout must be between 30 and 840 seconds"
+          exit 1
+        fi
+
+    - name: Generate GitHub access token
+      id: github-token
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ inputs.gitops-app-client-id }}
+        private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+        owner: ${{ inputs.repository-owner }}
+        repositories: ${{ inputs.repository-name }}
+        permission-statuses: read
+
+    - name: Wait for Argo CD deployment
+      env:
+        GH_TOKEN: ${{ steps.github-token.outputs.token }}
+      run: |
+        STATUS_CONTEXT="continuous-delivery/$APPLICATION_NAME"
+        DEADLINE=$((SECONDS + TIMEOUT_SECONDS))
+
+        echo "Waiting for deployment: $APPLICATION_NAME"
+        echo "GitOps revision: $COMMIT_SHA"
+        echo "Expected status context: $STATUS_CONTEXT"
+
+        while (( SECONDS < DEADLINE )); do
+
+          if ! RESPONSE=$(timeout 20s gh api \
+            --method GET \
+            --paginate \
+            --slurp \
+            "repos/$REPOSITORY_OWNER/$REPOSITORY_NAME/commits/$COMMIT_SHA/status" \
+            -F per_page=100); then
+
+            echo "GitHub API request failed. Retrying..."
+            sleep 10
+            continue
+          fi
+
+          STATUS=$(jq -c --arg context "$STATUS_CONTEXT" '
+            [.[] | .statuses[] | select(.context == $context)][0] // {}
+          ' <<< "$RESPONSE")
+
+          STATE=$(jq -r '.state // "missing"' <<< "$STATUS")
+          REPORTER=$(jq -r '.creator.login // ""' <<< "$STATUS")
+
+          if [[ "$STATE" != "missing" && "$REPORTER" != "$STATUS_REPORTER" ]]; then
+            echo "Deployment status was reported by an unexpected identity"
+            exit 1
+          fi
+
+          case "$STATE" in
+            success)
+              echo "Deployment completed successfully"
+              exit 0
+              ;;
+
+            failure|error)
+              echo "Deployment failed: $STATE"
+              exit 1
+              ;;
+
+            pending|missing)
+              echo "Deployment status: $STATE. Waiting..."
+              ;;
+
+            *)
+              echo "Unexpected deployment status: $STATE"
+              exit 1
+              ;;
+          esac
+
+          sleep 10
+        done
+
+        echo "Deployment verification timed out after $TIMEOUT_SECONDS seconds"
+        exit 1
